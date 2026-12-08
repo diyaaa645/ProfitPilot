@@ -1,4 +1,3 @@
-
 # ProfitPilot – Smart Business Expense & Profit Tracker
 
 **Track Smarter. Understand Better. Grow Confidently.**
