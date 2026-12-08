@@ -2,6 +2,9 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import { z } from "zod";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,51 +12,160 @@ import { fileURLToPath } from "node:url";
 const app = express();
 const port = process.env.PORT || 5000;
 
-const allowed = process.env.CLIENT_ORIGIN;
-app.use(cors({
-  origin: allowed ? allowed.split(",").map(x => x.trim()) : true
-}));
-app.use(express.json({ limit: "1mb" }));
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 const dataDir = path.join(__dirname, "../data");
-const dataFile = path.join(dataDir, "transactions.json");
+const dataFile =
+  process.env.DATA_FILE || path.join(dataDir, "transactions.json");
+
+const allowedOrigins = (process.env.CLIENT_ORIGIN || "")
+  .split(",")
+  .map(origin => origin.trim())
+  .filter(Boolean);
+
+app.disable("x-powered-by");
+app.use(helmet());
+
+app.use(cors({
+  origin(origin, callback) {
+    // Permit requests without an Origin header (for example, health checks).
+    if (!origin) return callback(null, true);
+
+    // In local development, allow all origins if none are configured.
+    if (
+      process.env.NODE_ENV !== "production" &&
+      allowedOrigins.length === 0
+    ) {
+      return callback(null, true);
+    }
+
+    return callback(null, allowedOrigins.includes(origin));
+  }
+}));
+
+app.use(express.json({ limit: "100kb" }));
+
+app.use("/api", rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    error: "Too many requests. Please try again later."
+  }
+}));
+
+const transactionSchema = z.object({
+  type: z.enum(["income", "expense"]),
+  title: z.string().trim().min(1).max(100),
+  category: z.string().trim().min(1).max(60),
+  amount: z.coerce.number().finite().positive().max(1_000_000_000),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(date.getTime()) &&
+      date.toISOString().slice(0, 10) === value;
+  }, "Date must be a valid calendar date."),
+  notes: z.string().max(500).optional().default("")
+}).strict();
+
+const monthSchema = z.string().regex(/^\d{4}-\d{2}$/).refine(value => {
+  const [year, month] = value.split("-").map(Number);
+  return year >= 1900 && year <= 9999 && month >= 1 && month <= 12;
+});
+
+function getMonth(value) {
+  if (typeof value === "string" && monthSchema.safeParse(value).success) {
+    return value;
+  }
+
+  return new Date().toISOString().slice(0, 7);
+}
+
+function validateTransaction(body) {
+  return transactionSchema.safeParse(body);
+}
 
 async function readTransactions() {
   try {
     const data = await fs.readFile(dataFile, "utf8");
     const parsed = JSON.parse(data);
-    if (!Array.isArray(parsed)) throw new Error("Invalid transaction data");
+
+    if (!Array.isArray(parsed)) {
+      throw new Error("Transaction storage must contain an array.");
+    }
+
     return parsed;
   } catch (error) {
-    if (error.code === "ENOENT") return [];
+    if (error.code === "ENOENT") {
+      return [];
+    }
+
     throw error;
   }
 }
 
-async function saveTransactions(transactions) {
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.writeFile(dataFile, JSON.stringify(transactions, null, 2));
+// Serialize writes so simultaneous requests cannot overwrite one another.
+let writeQueue = Promise.resolve();
+
+function saveTransactions(transactions) {
+  const operation = writeQueue.then(async () => {
+    await fs.mkdir(path.dirname(dataFile), { recursive: true });
+
+    const temporaryFile = `${dataFile}.tmp`;
+
+    await fs.writeFile(
+      temporaryFile,
+      JSON.stringify(transactions, null, 2),
+      "utf8"
+    );
+
+    await fs.rename(temporaryFile, dataFile);
+  });
+
+  // Keep the queue usable even if one write fails.
+  writeQueue = operation.catch(() => {});
+  return operation;
 }
 
-const validTypes = ["income", "expense"];
+function validateRequest(req, res, next) {
+  const result = validateTransaction(req.body);
 
-function validate(body = {}) {
-  const { type, title, category, amount, date } = body;
+  if (!result.success) {
+    return res.status(400).json({
+      error: "Invalid transaction data.",
+      details: result.error.issues.map(issue => ({
+        field: issue.path.join("."),
+        message: issue.message
+      }))
+    });
+  }
 
-  if (!validTypes.includes(type)) return "Type must be income or expense.";
-  if (!String(title || "").trim()) return "Title is required.";
-  if (!String(category || "").trim()) return "Category is required.";
-  if (!Number.isFinite(Number(amount)) || Number(amount) <= 0)
-    return "Amount must be greater than zero.";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || ""))
-    return "Date must be YYYY-MM-DD.";
+  req.validatedTransaction = result.data;
+  next();
+}
 
-  return null;
+function calculateTotals(rows) {
+  const income = rows
+    .filter(row => row.type === "income")
+    .reduce((sum, row) => sum + row.amount, 0);
+
+  const expenses = rows
+    .filter(row => row.type === "expense")
+    .reduce((sum, row) => sum + row.amount, 0);
+
+  return {
+    income,
+    expenses,
+    profit: income - expenses,
+    margin: income > 0 ? ((income - expenses) / income) * 100 : 0
+  };
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, app: "ProfitPilot API" });
+  res.json({
+    ok: true,
+    app: "ProfitPilot API"
+  });
 });
 
 app.get("/api/transactions", async (req, res, next) => {
@@ -61,12 +173,22 @@ app.get("/api/transactions", async (req, res, next) => {
     const { month, type } = req.query;
     let rows = await readTransactions();
 
-    if (month && /^\d{4}-\d{2}$/.test(month)) {
-      rows = rows.filter(x => x.date.startsWith(month));
+    if (month !== undefined) {
+      if (typeof month !== "string" || !monthSchema.safeParse(month).success) {
+        return res.status(400).json({ error: "Invalid month. Use YYYY-MM." });
+      }
+
+      rows = rows.filter(row => row.date.startsWith(month));
     }
 
-    if (validTypes.includes(type)) {
-      rows = rows.filter(x => x.type === type);
+    if (type !== undefined) {
+      if (!["income", "expense"].includes(type)) {
+        return res.status(400).json({
+          error: "Type must be income or expense."
+        });
+      }
+
+      rows = rows.filter(row => row.type === type);
     }
 
     rows.sort((a, b) =>
@@ -79,72 +201,85 @@ app.get("/api/transactions", async (req, res, next) => {
   }
 });
 
-app.post("/api/transactions", async (req, res, next) => {
-  try {
-    const error = validate(req.body);
-    if (error) return res.status(400).json({ error });
+app.post(
+  "/api/transactions",
+  validateRequest,
+  async (req, res, next) => {
+    try {
+      const rows = await readTransactions();
+      const data = req.validatedTransaction;
 
-    const rows = await readTransactions();
-    const { type, title, category, amount, date, notes = "" } = req.body;
+      const nextId = rows.reduce(
+        (max, row) => Math.max(max, Number(row.id) || 0),
+        0
+      ) + 1;
 
-    const transaction = {
-      id: Date.now(),
-      type,
-      title: title.trim(),
-      category: category.trim(),
-      amount: Number(amount),
-      date,
-      notes: String(notes).slice(0, 500)
-    };
+      const transaction = {
+        id: nextId,
+        ...data
+      };
 
-    rows.push(transaction);
-    await saveTransactions(rows);
+      rows.push(transaction);
+      await saveTransactions(rows);
 
-    res.status(201).json(transaction);
-  } catch (error) {
-    next(error);
+      res.status(201).json(transaction);
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
-app.put("/api/transactions/:id", async (req, res, next) => {
-  try {
-    const error = validate(req.body);
-    if (error) return res.status(400).json({ error });
+app.put(
+  "/api/transactions/:id",
+  validateRequest,
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
 
-    const rows = await readTransactions();
-    const id = Number(req.params.id);
-    const index = rows.findIndex(x => x.id === id);
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        return res.status(400).json({ error: "Invalid transaction ID." });
+      }
 
-    if (index === -1)
-      return res.status(404).json({ error: "Transaction not found." });
+      const rows = await readTransactions();
+      const index = rows.findIndex(row => row.id === id);
 
-    const { type, title, category, amount, date, notes = "" } = req.body;
+      if (index === -1) {
+        return res.status(404).json({
+          error: "Transaction not found."
+        });
+      }
 
-    rows[index] = {
-      id,
-      type,
-      title: title.trim(),
-      category: category.trim(),
-      amount: Number(amount),
-      date,
-      notes: String(notes).slice(0, 500)
-    };
+      const updated = {
+        id,
+        ...req.validatedTransaction
+      };
 
-    await saveTransactions(rows);
-    res.json(rows[index]);
-  } catch (error) {
-    next(error);
+      rows[index] = updated;
+      await saveTransactions(rows);
+
+      res.json(updated);
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 app.delete("/api/transactions/:id", async (req, res, next) => {
   try {
-    const rows = await readTransactions();
     const id = Number(req.params.id);
-    const filtered = rows.filter(x => x.id !== id);
 
-    if (filtered.length === rows.length)
-      return res.status(404).json({ error: "Transaction not found." });
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "Invalid transaction ID." });
+    }
+
+    const rows = await readTransactions();
+    const filtered = rows.filter(row => row.id !== id);
+
+    if (filtered.length === rows.length) {
+      return res.status(404).json({
+        error: "Transaction not found."
+      });
+    }
 
     await saveTransactions(filtered);
     res.status(204).end();
@@ -155,21 +290,22 @@ app.delete("/api/transactions/:id", async (req, res, next) => {
 
 app.get("/api/summary", async (req, res, next) => {
   try {
-    const month = /^\d{4}-\d{2}$/.test(req.query.month || "")
-      ? req.query.month
-      : new Date().toISOString().slice(0, 7);
+    if (
+      req.query.month !== undefined &&
+      (typeof req.query.month !== "string" ||
+        !monthSchema.safeParse(req.query.month).success)
+    ) {
+      return res.status(400).json({
+        error: "Invalid month. Use YYYY-MM."
+      });
+    }
+
+    const month = getMonth(req.query.month);
 
     const rows = (await readTransactions())
-      .filter(x => x.date.startsWith(month));
+      .filter(row => row.date.startsWith(month));
 
-    const income = rows
-      .filter(x => x.type === "income")
-      .reduce((sum, x) => sum + x.amount, 0);
-
-    const expenses = rows
-      .filter(x => x.type === "expense")
-      .reduce((sum, x) => sum + x.amount, 0);
-
+    const totals = calculateTotals(rows);
     const categoryMap = {};
     const dailyMap = {};
 
@@ -187,17 +323,16 @@ app.get("/api/summary", async (req, res, next) => {
       .map(([category, total]) => ({ category, total }))
       .sort((a, b) => b.total - a.total);
 
-    const daily = Object.entries(dailyMap).map(([key, total]) => {
-      const [date, type] = key.split("_");
-      return { date, type, total };
-    }).sort((a, b) => a.date.localeCompare(b.date));
+    const daily = Object.entries(dailyMap)
+      .map(([key, total]) => {
+        const [date, type] = key.split("_");
+        return { date, type, total };
+      })
+      .sort((a, b) => a.date.localeCompare(b.date));
 
     res.json({
       month,
-      income,
-      expenses,
-      profit: income - expenses,
-      margin: income ? ((income - expenses) / income) * 100 : 0,
+      ...totals,
       categories,
       daily
     });
@@ -208,61 +343,68 @@ app.get("/api/summary", async (req, res, next) => {
 
 app.get("/api/insights", async (req, res, next) => {
   try {
-    const month = /^\d{4}-\d{2}$/.test(req.query.month || "")
-      ? req.query.month
-      : new Date().toISOString().slice(0, 7);
+    if (
+      req.query.month !== undefined &&
+      (typeof req.query.month !== "string" ||
+        !monthSchema.safeParse(req.query.month).success)
+    ) {
+      return res.status(400).json({
+        error: "Invalid month. Use YYYY-MM."
+      });
+    }
 
-    const previous = new Date(`${month}-01T00:00:00`);
-    previous.setMonth(previous.getMonth() - 1);
+    const month = getMonth(req.query.month);
+    const [year, monthNumber] = month.split("-").map(Number);
 
+    const previousDate = new Date(Date.UTC(year, monthNumber - 2, 1));
     const prevMonth =
-      `${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, "0")}`;
+      `${previousDate.getUTCFullYear()}-${String(
+        previousDate.getUTCMonth() + 1
+      ).padStart(2, "0")}`;
 
     const rows = await readTransactions();
 
-    const current = rows.filter(x =>
-      x.type === "expense" && x.date.startsWith(month)
+    const current = rows.filter(row =>
+      row.type === "expense" && row.date.startsWith(month)
     );
 
-    const prior = rows.filter(x =>
-      x.type === "expense" && x.date.startsWith(prevMonth)
+    const prior = rows.filter(row =>
+      row.type === "expense" && row.date.startsWith(prevMonth)
     );
 
-    const totals = list => {
+    const totalsByCategory = list => {
       const map = {};
+
       for (const item of list) {
         map[item.category] = (map[item.category] || 0) + item.amount;
       }
+
       return map;
     };
 
-    const currentMap = totals(current);
-    const priorMap = totals(prior);
+    const currentMap = totalsByCategory(current);
+    const priorMap = totalsByCategory(prior);
     const insights = [];
 
     for (const [category, total] of Object.entries(currentMap)) {
       const old = priorMap[category] || 0;
 
       if (old > 0 && total >= old * 1.25) {
-        const pct = Math.round(((total - old) / old) * 100);
+        const percentage = Math.round(((total - old) / old) * 100);
 
         insights.push({
           level: "warning",
-          title: `${category} spending increased ${pct}%`,
+          title: `${category} spending increased ${percentage}%`,
           detail: `${category} expenses rose from ₹${old.toLocaleString("en-IN")} in ${prevMonth} to ₹${total.toLocaleString("en-IN")} in ${month}. Review this category.`
         });
       }
     }
 
-    const income = rows
-      .filter(x => x.type === "income" && x.date.startsWith(month))
-      .reduce((sum, x) => sum + x.amount, 0);
+    const totals = calculateTotals(
+      rows.filter(row => row.date.startsWith(month))
+    );
 
-    const expenses = rows
-      .filter(x => x.type === "expense" && x.date.startsWith(month))
-      .reduce((sum, x) => sum + x.amount, 0);
-
-    if (income > 0 && expenses > income) {
+    if (totals.income > 0 && totals.expenses > totals.income) {
       insights.unshift({
         level: "danger",
         title: "Expenses exceed income",
@@ -270,7 +412,7 @@ app.get("/api/insights", async (req, res, next) => {
       });
     }
 
-    if (!insights.length) {
+    if (insights.length === 0) {
       insights.push({
         level: "success",
         title: "No major spending spike detected",
@@ -284,23 +426,39 @@ app.get("/api/insights", async (req, res, next) => {
   }
 });
 
+// Protect CSV exports from spreadsheet formula injection.
+function safeCsvValue(value) {
+  let text = String(value ?? "");
+
+  if (/^[\s]*[=+\-@]/.test(text)) {
+    text = `'${text}`;
+  }
+
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
 app.get("/api/export", async (_req, res, next) => {
   try {
     const rows = await readTransactions();
-    rows.sort((a, b) => b.date.localeCompare(a.date));
 
-    const esc = value =>
-      `"${String(value ?? "").replaceAll('"', '""')}"`;
+    rows.sort((a, b) => b.date.localeCompare(a.date));
 
     const csv = [
       "id,type,title,category,amount,date,notes",
       ...rows.map(row =>
-        [row.id, row.type, row.title, row.category, row.amount, row.date, row.notes]
-          .map(esc).join(",")
+        [
+          row.id,
+          row.type,
+          row.title,
+          row.category,
+          row.amount,
+          row.date,
+          row.notes
+        ].map(safeCsvValue).join(",")
       )
     ].join("\n");
 
-    res.setHeader("Content-Type", "text/csv");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader(
       "Content-Disposition",
       'attachment; filename="profitpilot-transactions.csv"'
@@ -312,14 +470,42 @@ app.get("/api/export", async (_req, res, next) => {
   }
 });
 
-app.use((err, req, res, next) => {
-  console.error("API ERROR:", err);
+// Not found handler.
+app.use((_req, res) => {
+  res.status(404).json({ error: "API endpoint not found." });
+});
+
+// Centralized error handler.
+app.use((error, _req, res, _next) => {
+  console.error("ProfitPilot API error:", error);
+
+  if (error.type === "entity.parse.failed") {
+    return res.status(400).json({
+      error: "Invalid JSON request body."
+    });
+  }
+
+  if (error.type === "entity.too.large") {
+    return res.status(413).json({
+      error: "Request body is too large."
+    });
+  }
+
   res.status(500).json({
-    success: false,
-    message: err.message || "Internal Server Error"
+    error: "An unexpected server error occurred."
   });
 });
 
-app.listen(port, () => {
-  console.log(`ProfitPilot API running on http://localhost:${port}`);
-});
+export default app;
+
+// Start the HTTP server only when this file is run directly.
+// This allows automated tests to import the Express app.
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  app.listen(port, () => {
+    console.log(`ProfitPilot API running on port ${port}`);
+  });
+}
