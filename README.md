@@ -1,66 +1,255 @@
+
 # ProfitPilot – Smart Business Expense & Profit Tracker
 
-A hackathon MVP for small businesses to record income and expenses, calculate profit and margin, review monthly performance, and spot unusual spending.
+ProfitPilot is a web-based financial tracking application developed as a hackathon MVP. It helps small businesses monitor income, manage expenses, calculate profitability, and understand their monthly financial performance through a simple dashboard.
 
-## Features
-- Dashboard KPIs: revenue, expenses, net profit, profit margin
-- Create, edit, and delete income/expense transactions
-- Categorize transactions
-- Monthly analytics and category breakdown
-- Rule-based smart insights for expense spikes and negative profit
-- CSV export
-- SQLite persistence through an Express API
+The goal is to make basic financial tracking easier and help users identify unusual spending patterns through transparent, rule-based insights.
 
-## Stack
-React + Vite, Recharts, Node.js + Express, SQLite (`better-sqlite3`).
+## 1. Problem Statement
 
-## Requirements
-- Node.js 20+
+Small businesses often need a simple way to track their daily income and expenses and understand whether their business is profitable.
+
+Managing transactions manually can make it difficult to identify spending trends, compare monthly performance, and recognize situations where expenses are increasing.
+
+ProfitPilot addresses this problem by providing a centralized dashboard for financial tracking and basic decision support.
+
+## 2. Proposed Solution
+
+ProfitPilot provides an easy-to-use application where users can record financial transactions, monitor business performance, and review spending patterns.
+
+It calculates important financial metrics and generates rule-based insights to highlight expense increases and negative profitability.
+
+## 3. Key Features
+
+### Financial Dashboard
+- Total revenue
+- Total expenses
+- Net profit
+- Profit margin
+
+### Transaction Management
+- Add income and expense transactions
+- Edit existing transactions
+- Delete transactions
+- Categorize financial records
+
+### Monthly Analytics
+- Review monthly financial performance
+- Analyze category-wise expenses
+- Compare financial trends
+
+### Smart Insights
+- Detect unusual expense increases
+- Highlight negative profit
+- Identify important spending patterns
+- Generate transparent, rule-based observations
+
+### Data Export
+- Export transaction records in CSV format
+
+## 4. Technology Stack
+
+| Component | Technology |
+|---|---|
+| Frontend | React.js |
+| Build Tool | Vite |
+| Charts | Recharts |
+| Backend | Node.js |
+| API Framework | Express.js |
+| Database | SQLite (verify against implementation) |
+| Database Driver | better-sqlite3 (verify against implementation) |
+| Version Control | Git and GitHub |
+
+## 5. Application Architecture
+
+The application follows a frontend-backend architecture.
+
+1. The React frontend provides the dashboard and transaction management interface.
+2. The frontend communicates with the backend through REST APIs.
+3. The Express backend processes requests and performs financial calculations.
+4. The database stores transaction records.
+5. The backend provides summaries and rule-based insights to the frontend.
+
+```text
+              User
+                |
+                v
+        React + Vite Frontend
+                |
+                | REST API
+                v
+         Node.js + Express
+                |
+                v
+          SQLite Database
+                |
+                v
+       Financial Calculations
+                |
+                v
+        Dashboard & Insights
+```
+
+## 6. Project Structure
+
+```text
+ProfitPilot/
+│
+├── client/
+│   ├── src/
+│   ├── public/
+│   ├── package.json
+│   └── .env.example
+│
+├── server/
+│   ├── src/
+│   ├── data/
+│   └── package.json
+│
+├── vercel.json
+└── README.md
+```
+
+Note: The actual folders and files may vary slightly depending on the current implementation. Do not commit database files, node_modules, or environment secrets.
+
+## 7. Requirements
+
+- Node.js 20 or later
 - npm
+- Git
+- GitHub account
 
-## Run locally
+## 8. Run the Project Locally
 
-### 1. Start backend
+### Step 1: Clone the repository
+
+```bash
+git clone https://github.com/diyaaa645/ProfitPilot.git
+cd ProfitPilot
+```
+
+### Step 2: Start the backend
+
+Open a terminal:
+
 ```bash
 cd server
 npm install
 npm run dev
 ```
-API runs at `http://localhost:5000`.
 
-### 2. Start frontend (new terminal)
+The backend runs at:
+
+```text
+http://localhost:5000
+```
+
+### Step 3: Start the frontend
+
+Open another terminal:
+
 ```bash
 cd client
 npm install
 npm run dev
 ```
-Open `http://localhost:5173`.
 
-The backend creates `server/data/profitpilot.db` automatically and seeds sample data on first run.
+Open the application:
 
-## Environment
-Create `client/.env` only if your API is hosted elsewhere:
+```text
+http://localhost:5173
+```
+
+### Step 4: Configure the API URL
+
+Create a `.env` file inside the client directory if the backend is hosted at a different address.
+
 ```env
 VITE_API_URL=http://localhost:5000/api
 ```
-Never commit secrets. This app does not require API keys.
 
-## Deploy
-- Deploy `server` as a Node web service on Render. Build command: `npm install`; start command: `npm start`.
-- Attach a Render persistent disk mounted at `/opt/render/project/src/data` and set `DB_DIR=/opt/render/project/src/data`.
-- Deploy `client` as a Vercel project. Set `VITE_API_URL=https://YOUR-RENDER-SERVICE.onrender.com/api`.
-- In `server` environment variables set `CLIENT_ORIGIN=https://YOUR-VERCEL-APP.vercel.app` and `PORT=5000`.
-- Redeploy both after setting environment variables.
+Never commit actual secrets or private credentials.
 
-## Important assumptions
-- This is an educational/demo MVP, not accounting or tax software.
-- Amounts are entered in INR.
-- Profit = total income - total expenses. This simple model does not calculate tax, depreciation, inventory valuation, or cash-flow timing.
-- Smart insights are transparent rule-based comparisons, not AI-generated financial advice.
-- Demo seed data is fictional. Replace it with your own test data for presentation.
-- No authentication is included in this MVP. Do not enter confidential or real customer financial data in a public demo.
+## 9. Smart Insights – Decision Logic
 
-## GitHub submission checklist
-- Create one public repository and keep exactly one branch (`main`).
-- Commit source code only; do not commit `node_modules`, database files, build output, or `.env`.
-- Keep repository below 10 MB.
+ProfitPilot currently uses rule-based logic rather than an external AI model.
+
+Examples:
+
+- Expense Spike Detection: Compares current spending with the previous month and highlights significant increases.
+- Negative Profit Detection: Identifies situations where total expenses exceed total income.
+- Profitability Analysis: Calculates net profit and profit margin to help users understand financial performance.
+
+These rules make the application's decisions transparent and understandable.
+
+## 10. Assumptions and Limitations
+
+- This is an educational and hackathon MVP, not professional accounting or tax software.
+- All transaction amounts are entered in Indian Rupees (INR).
+- Net Profit = Total Income - Total Expenses.
+- Profit Margin = (Net Profit / Total Income) × 100, when total income is greater than zero.
+- The application does not calculate taxes, depreciation, inventory valuation, or cash-flow timing.
+- Smart insights are based on predefined rules, not AI-generated financial advice.
+- Sample transaction data is fictional.
+- Authentication and multi-user access are not included in this MVP.
+- Do not enter confidential business or customer financial information into a public demo.
+
+## 11. Deployment
+
+### Frontend – Vercel
+
+- Import the GitHub repository into Vercel.
+- Configure the frontend service using the `client` directory.
+- Set the environment variable:
+
+```env
+VITE_API_URL=https://YOUR-BACKEND-URL/api
+```
+
+### Backend – Render
+
+- Create a Node.js web service using the `server` directory.
+- Build command:
+
+```bash
+npm install
+```
+
+- Start command:
+
+```bash
+npm start
+```
+
+Configure the backend's environment variables according to the actual server implementation.
+
+If using SQLite, configure persistent disk storage and ensure the database directory is writable and persists across deployments.
+
+Do not assume the deployment configuration is complete until the backend and frontend have been tested together.
+
+## 12. Future Improvements
+
+- Context-aware financial assistant
+- Personalized expense reduction recommendations
+- Advanced financial analytics
+- User authentication and secure access
+- Automated testing and validation
+- Improved accessibility and mobile experience
+
+## 13. Hackathon Submission
+
+**Project Name:** ProfitPilot – Smart Business Expense & Profit Tracker
+
+**GitHub Repository:**  
+https://github.com/diyaaa645/ProfitPilot
+
+**Project Type:** Full-Stack Web Application
+
+**Purpose:** Simplify financial tracking and provide useful spending and profitability insights for small businesses.
+
+## 14. Acknowledgement
+
+Built as part of a hackathon to explore practical problem-solving through web development, financial analytics, and rule-based decision-making.
+
+---
+**ProfitPilot – Track Smarter. Understand Better. Grow Confidently.**
